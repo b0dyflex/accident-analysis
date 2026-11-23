@@ -1,0 +1,123 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+import lightgbm as lgb
+import joblib
+import warnings
+
+warnings.filterwarnings('ignore')
+
+
+df = pd.read_csv("D:/accident-analysis/accident_data.csv")
+
+
+df = df.drop(columns=["Index"])
+
+
+df['Accident Date'] = pd.to_datetime(df['Accident Date'], dayfirst=True)
+df['Year'] = df['Accident Date'].dt.year
+df['Month'] = df['Accident Date'].dt.month
+df['DayOfWeek'] = df['Accident Date'].dt.dayofweek
+df['Is_Weekend'] = df['DayOfWeek'].apply(lambda x: 1 if x >= 5 else 0)
+df = df.drop(columns=["Accident Date"])
+
+y = df["Accident_Severity"]
+
+cat_features = [
+    "Light_Conditions", "District Area", "Road_Surface_Conditions",
+    "Road_Type", "Urban_or_Rural_Area", "Weather_Conditions", "Vehicle_Type"
+]
+num_features = [
+    "Latitude", "Longitude", "Number_of_Vehicles",
+    "Year", "Month", "DayOfWeek", "Is_Weekend"
+]
+
+X = df[num_features + cat_features]
+
+print(f"Распределение классов:\n{y.value_counts(normalize=True) * 100}%")
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ("num", StandardScaler(), num_features),
+        ("cat", OneHotEncoder(handle_unknown="ignore", max_categories=20), cat_features)
+    ])
+
+print("\n-Training...")
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, stratify=y, random_state=42
+)
+
+X_train_prep = preprocessor.fit_transform(X_train)
+X_test_prep = preprocessor.transform(X_test)
+
+# Настраиваем LightGBM
+clf_model = lgb.LGBMClassifier(
+    n_estimators=1000,
+    learning_rate=0.05,
+    max_depth=8,
+    class_weight='balanced',
+    random_state=42,
+    verbose=-1
+)
+
+clf_model.fit(
+    X_train_prep, y_train,
+    eval_set=[(X_train_prep, y_train), (X_test_prep, y_test)],
+    eval_names=['Train', 'Test'],
+    eval_metric='multi_logloss', # Для многоклассовой задачи
+    callbacks=[
+        lgb.early_stopping(stopping_rounds=50, verbose=True),
+        lgb.log_evaluation(period=100)
+    ]
+)
+
+y_pred = clf_model.predict(X_test_prep)
+
+print(f"\nЛучшая итерация: {clf_model.best_iteration_}")
+print(f"Accuracy: {accuracy_score(y_test, y_pred):.4f}")
+print("\nОтчет по классификации:")
+print(classification_report(y_test, y_pred))
+
+# Матрица ошибок
+plt.figure(figsize=(8, 6))
+cm = confusion_matrix(y_test, y_pred)
+sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+            xticklabels=clf_model.classes_, yticklabels=clf_model.classes_)
+plt.title("Матрица ошибок (Accident Severity)")
+plt.ylabel("Реальность")
+plt.xlabel("Предсказание")
+plt.tight_layout()
+plt.show()
+
+
+feature_names = preprocessor.get_feature_names_out()
+importances = clf_model.feature_importances_
+
+imp_df = pd.DataFrame({"Feature": feature_names, "Importance": importances})
+imp_df = imp_df.sort_values(by="Importance", ascending=False).head(15)
+
+
+imp_df["Feature"] = imp_df["Feature"].str.replace("num__", "").str.replace("cat__", "")
+
+plt.figure(figsize=(10, 6))
+sns.barplot(data=imp_df, x="Importance", y="Feature", palette="viridis")
+plt.title("Топ-15 самых важных признаков для тяжести ДТП")
+plt.tight_layout()
+plt.show()
+
+plt.figure(figsize=(12, 5))
+sns.countplot(data=df, y='Weather_Conditions', hue='Accident_Severity', palette="Set2")
+plt.title("Влияние погоды на тяжесть ДТП")
+plt.tight_layout()
+plt.show()
+
+joblib.dump(clf_model, "accident_severity_model.joblib")
+joblib.dump(preprocessor, "accident_preprocessor.joblib")
+print("\nГотово! Модель обучена и сохранена.")
