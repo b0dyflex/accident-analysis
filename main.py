@@ -6,7 +6,6 @@ import seaborn as sns
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
 from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
 from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 import lightgbm as lgb
 import joblib
@@ -14,12 +13,8 @@ import warnings
 
 warnings.filterwarnings('ignore')
 
-
 df = pd.read_csv("D:/accident-analysis/accident_data.csv")
-
-
 df = df.drop(columns=["Index"])
-
 
 df['Accident Date'] = pd.to_datetime(df['Accident Date'], dayfirst=True)
 df['Year'] = df['Accident Date'].dt.year
@@ -40,15 +35,12 @@ num_features = [
 
 X = df[num_features + cat_features]
 
-print(f"Распределение классов:\n{y.value_counts(normalize=True) * 100}%")
-
 preprocessor = ColumnTransformer(
     transformers=[
         ("num", StandardScaler(), num_features),
         ("cat", OneHotEncoder(handle_unknown="ignore", max_categories=30), cat_features)
     ])
 
-print("\n-Training...")
 X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.2, stratify=y, random_state=42
 )
@@ -56,8 +48,7 @@ X_train, X_test, y_train, y_test = train_test_split(
 X_train_prep = preprocessor.fit_transform(X_train)
 X_test_prep = preprocessor.transform(X_test)
 
-# Настраиваем LightGBM
-class_weights = {'Slight': 1.0, 'Serious': 2.5, 'Fatal': 5.0}
+class_weights = {'Slight': 1.0, 'Serious': 3.0, 'Fatal': 10.0}
 
 clf_model = lgb.LGBMClassifier(
     n_estimators=1000,
@@ -82,32 +73,45 @@ clf_model.fit(
     ]
 )
 
-y_pred = clf_model.predict(X_test_prep)
+y_proba = clf_model.predict_proba(X_test_prep)
+classes = clf_model.classes_
+
+fatal_idx = list(classes).index('Fatal')
+serious_idx = list(classes).index('Serious')
+slight_idx = list(classes).index('Slight')
+
+y_pred_custom = []
+for probas in y_proba:
+    if probas[fatal_idx] > 0.35:
+        y_pred_custom.append('Fatal')
+    elif probas[serious_idx] > 0.45:
+        y_pred_custom.append('Serious')
+    else:
+        y_pred_custom.append('Slight')
+
+y_pred_custom = np.array(y_pred_custom)
+
+print("\n=== ОТЧЕТ ПО КЛАССИФИКАЦИИ (Кастомные пороги) ===")
+print(classification_report(y_test, y_pred_custom))
 
 print(f"\nЛучшая итерация: {clf_model.best_iteration_}")
-print(f"Accuracy: {accuracy_score(y_test, y_pred):.4f}")
-print("\nОтчет по классификации:")
-print(classification_report(y_test, y_pred))
+print(f"Accuracy (с кастомными порогами): {accuracy_score(y_test, y_pred_custom):.4f}")
 
-# Матрица ошибок
 plt.figure(figsize=(8, 6))
-cm = confusion_matrix(y_test, y_pred)
+cm = confusion_matrix(y_test, y_pred_custom)
 sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
-            xticklabels=clf_model.classes_, yticklabels=clf_model.classes_)
-plt.title("Матрица ошибок (Accident Severity)")
+            xticklabels=classes, yticklabels=classes)
+plt.title("Матрица ошибок (Кастомные пороги)")
 plt.ylabel("Реальность")
 plt.xlabel("Предсказание")
 plt.tight_layout()
 plt.show()
-
 
 feature_names = preprocessor.get_feature_names_out()
 importances = clf_model.feature_importances_
 
 imp_df = pd.DataFrame({"Feature": feature_names, "Importance": importances})
 imp_df = imp_df.sort_values(by="Importance", ascending=False).head(15)
-
-
 imp_df["Feature"] = imp_df["Feature"].str.replace("num__", "").str.replace("cat__", "")
 
 plt.figure(figsize=(10, 6))
@@ -124,4 +128,3 @@ plt.show()
 
 joblib.dump(clf_model, "accident_severity_model.joblib")
 joblib.dump(preprocessor, "accident_preprocessor.joblib")
-print("\nГотово! Модель обучена и сохранена.")
