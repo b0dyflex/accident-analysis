@@ -35,8 +35,7 @@ cat_features = [
     "Road_Type", "Urban_or_Rural_Area", "Weather_Conditions", "Vehicle_Type"
 ]
 num_features = [
-    "Latitude", "Longitude", "Number_of_Vehicles",
-    "Year", "Month", "DayOfWeek", "Is_Weekend"
+    "Number_of_Vehicles", "Year", "Month", "DayOfWeek", "Is_Weekend"
 ]
 
 X = df[num_features + cat_features]
@@ -46,7 +45,7 @@ print(f"Распределение классов:\n{y.value_counts(normalize=Tr
 preprocessor = ColumnTransformer(
     transformers=[
         ("num", StandardScaler(), num_features),
-        ("cat", OneHotEncoder(handle_unknown="ignore", max_categories=20), cat_features)
+        ("cat", OneHotEncoder(handle_unknown="ignore", max_categories=30), cat_features)
     ])
 
 print("\n-Training...")
@@ -58,11 +57,16 @@ X_train_prep = preprocessor.fit_transform(X_train)
 X_test_prep = preprocessor.transform(X_test)
 
 # Настраиваем LightGBM
+class_weights = {'Slight': 1.0, 'Serious': 2.5, 'Fatal': 5.0}
+
 clf_model = lgb.LGBMClassifier(
     n_estimators=1000,
-    learning_rate=0.05,
-    max_depth=8,
-    class_weight='balanced',
+    learning_rate=0.03,
+    num_leaves=31,
+    min_child_samples=100,
+    reg_alpha=0.1,
+    reg_lambda=0.1,
+    class_weight=class_weights,
     random_state=42,
     verbose=-1
 )
@@ -71,7 +75,7 @@ clf_model.fit(
     X_train_prep, y_train,
     eval_set=[(X_train_prep, y_train), (X_test_prep, y_test)],
     eval_names=['Train', 'Test'],
-    eval_metric='multi_logloss', # Для многоклассовой задачи
+    eval_metric='multi_logloss',
     callbacks=[
         lgb.early_stopping(stopping_rounds=50, verbose=True),
         lgb.log_evaluation(period=100)
